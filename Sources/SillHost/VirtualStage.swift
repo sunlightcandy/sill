@@ -202,33 +202,31 @@ final class VirtualStage {
         return Self.fraction(of: live, inside: CGDisplayBounds(d.displayID)) < 0.9
     }
 
-    /// Wait for the compositor to report the requested or accepted frame. Give a delayed resize
-    /// time to arrive before treating repeated samples of the old size as a settled result.
-    private func waitForPlacement(_ p: WindowSizer.Placement, from before: CGRect?, to dest: CGRect) async
+    /// Accept an exact frame immediately. A mismatched frame must stay stable long enough to
+    /// distinguish a window's actual size constraint from an intermediate animation frame.
+    private func waitForPlacement(_ p: WindowSizer.Placement, to dest: CGRect) async
         -> (frame: CGRect, settled: Bool)? {
-        let started = Date()
-        let reported = WindowSizer.frame(of: p.element)
-        let taken = reported.flatMap { frame in
-            before.map { Self.sameSize(frame.size, $0.size) } == true ? nil : frame
-        }
-        let deadline = started.addingTimeInterval(taken == nil ? 0.5 : 1.0)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(500))
+        var stableSince = clock.now
         var last: CGRect?
-        var repeated = 0
-        while Date() < deadline {
+        while clock.now < deadline {
+            let now = clock.now
             if let live = WindowSizer.liveBounds(of: p.windowID) {
-                if Self.close(live, dest) || taken.map({ Self.close(live, $0) }) == true {
-                    return (live, true)
+                if Self.close(live, dest) { return (live, true) }
+                if let last, Self.close(live, last) {
+                    if now - stableSince >= .milliseconds(160) { return (live, true) }
+                } else {
+                    stableSince = now
+                    last = live
                 }
-                repeated = last == live ? repeated + 1 : 0
-                last = live
-                let stillAtOldSize = before.map { Self.sameSize(live.size, $0.size) } == true
-                if repeated >= 3, !stillAtOldSize || (taken == nil && Date().timeIntervalSince(started) >= 0.15) {
-                    return (live, true)
-                }
+            } else {
+                stableSince = now
+                last = nil
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        return last.map { ($0, false) }
+        return WindowSizer.liveBounds(of: p.windowID).map { ($0, Self.close($0, dest)) }
     }
 
     // MARK: Geometry (pure; the numbers in CLAUDE.md come from these)
@@ -437,16 +435,15 @@ final class VirtualStage {
                     releaseWindow()
                     throw Failure.moveRefused(err)
                 }
-                var placementResult = await waitForPlacement(p, from: before, to: dest)
-                // A move can be accepted while the size write is ignored. Retry once after macOS
-                // has processed the move, giving the size and the final position separate turns.
+                var placementResult = await waitForPlacement(p, to: dest)
+                // Retry a partial resize as well as an unchanged one, but only once:
+                // an app with a size limit may legitimately keep a different frame.
                 if let first = placementResult,
-                   Self.fraction(of: first.frame, inside: displayBounds) < 0.9
-                       || (!Self.sameSize(first.frame.size, dest.size)
-                           && before.map({ Self.sameSize(first.frame.size, $0.size) }) == true) {
-                    print("\(p.appName): retrying virtual display placement at \(Self.fmt(dest))")
+                   !Self.sameSize(first.frame.size, dest.size)
+                       || Self.fraction(of: first.frame, inside: displayBounds) < 0.9 {
+                    print("\(p.appName): retrying virtual display placement; read \(Self.fmt(first.frame)), asked \(Self.fmt(dest))")
                     await sizer.retryPlacement(p, to: dest)
-                    placementResult = await waitForPlacement(p, from: first.frame, to: dest) ?? placementResult
+                    placementResult = await waitForPlacement(p, to: dest)
                 }
                 guard let result = placementResult else {
                     releaseWindow()
