@@ -268,6 +268,16 @@ final class WindowSizer {
         return first
     }
 
+    /// Retry a missed resize after the first move has settled. Space and display changes can
+    /// otherwise overwrite a size write made in the same turn as the position change.
+    func retryPlacement(_ p: Placement, to frame: CGRect) async {
+        guard Self.liveBounds(of: p.windowID) != nil else { return }
+        _ = Self.set(p.element, size: frame.size)
+        try? await Task.sleep(for: .milliseconds(80))
+        guard Self.liveBounds(of: p.windowID) != nil else { return }
+        _ = Self.set(p.element, position: frame.origin)
+    }
+
     /// Puts the window back where `placement(for:)` found it. True when it is back, or there is
     /// nothing left to restore (window closed, app quit). Never leaves a live window off every
     /// real display: if its original display has gone meanwhile, it is nudged onto the main one.

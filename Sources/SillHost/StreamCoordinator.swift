@@ -284,6 +284,7 @@ package final class StreamCoordinator {
     /// A viewport that came in mid-switch, when `active` still names the old source: applied once
     /// the switch is done, so a rotation during a restart is not lost.
     private var viewportArrivedWhileSwitching = false
+    private var viewportSizeChangedWhileSwitching = false
     /// The last client left mid-switch, when `select(.none)` would have been refused (or `active`
     /// still named the old source): applied once the switch settles, if the room is still empty.
     /// Matters most with `--virtual-display`, where a switch can take seconds and would otherwise
@@ -1338,17 +1339,22 @@ package final class StreamCoordinator {
                 Stats.shared.bump("win.fitOff")
                 restored = restoreFits(keeping: nil)
             }
+            let panelChanged = viewport.map { abs($0.width - v.width) > 2 || abs($0.height - v.height) > 2 } ?? true
             viewport = v
             clientFPS[id] = v.fps ?? 60
             // The flip its connection made waited for this, its rate (`flipAwaits`): the restart the
             // rate needs takes the flip too, and the flip alone restarts once when the rate needs none.
             let flipWaited = flipWait == id
             if flipWaited { flipWait = nil }
-            if switching { viewportArrivedWhileSwitching = true; return }   // select's defer applies both
+            if switching {
+                viewportArrivedWhileSwitching = true
+                viewportSizeChangedWhileSwitching = viewportSizeChangedWhileSwitching || panelChanged
+                return
+            }
             // The streamed window went back to its own size: the stream restarts at it now, as after a
             // fit (`applyViewportToActiveWindow`), not at the catalog's next look up to 2 s later.
             if restored { await catalog.refreshWindows() }
-            await applyViewportToActiveWindow()
+            await applyViewportToActiveWindow(retryStage: panelChanged)
             if flipWaited { await applyPending() }
         case .pairingWanted:
             // "Show your pairing code" (Pair This iPad…): only from a device near the Mac (the home
@@ -1821,7 +1827,7 @@ package final class StreamCoordinator {
     /// catalog's resize check (`windowsChanged`) already restarts the pipeline when the window's
     /// size changes; refreshing now just saves waiting up to two seconds for its next poll.
     /// The desktop and nothing-streaming ignore viewports.
-    private func applyViewportToActiveWindow() async {
+    private func applyViewportToActiveWindow(retryStage: Bool) async {
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps { await select(active); return }
@@ -1837,6 +1843,12 @@ package final class StreamCoordinator {
             let want = wantedStage(for: w)
             if stage.matches(windowID: id, size: want.size) { return }
             await select(.window(id))
+            return
+        }
+        // After a virtual placement fell back to real-window capture, try staging again when
+        // the phone actually changes shape. Duplicate viewport messages must not restart it.
+        if retryStage, virtualDisplay, lockAllowed.actsOnWindows, case .window = active {
+            await select(active)
             return
         }
         // A locked Mac sizes no window (LockPolicy): the one streaming at the lock gives way to the placeholder.
@@ -1913,6 +1925,8 @@ package final class StreamCoordinator {
         restartOf = (source == active && source != .none) ? source : nil
         defer {
             switching = false
+            let retryStage = viewportSizeChangedWhileSwitching
+            viewportSizeChangedWhileSwitching = false
             restartOf = nil
             var pick = pickArrivedWhileSwitching
             pickArrivedWhileSwitching = nil
@@ -1937,7 +1951,7 @@ package final class StreamCoordinator {
                 Task { @MainActor in await self.handlePick(pick) }
             } else if viewportArrivedWhileSwitching {
                 viewportArrivedWhileSwitching = false
-                Task { @MainActor in await self.applyViewportToActiveWindow() }
+                Task { @MainActor in await self.applyViewportToActiveWindow(retryStage: retryStage) }
             }
             // Settings, or a flip between the home and the away quality, that came in meanwhile; a
             // no-op when the pick's select commits them first.

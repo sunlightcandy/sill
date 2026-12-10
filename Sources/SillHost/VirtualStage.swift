@@ -202,6 +202,35 @@ final class VirtualStage {
         return Self.fraction(of: live, inside: CGDisplayBounds(d.displayID)) < 0.9
     }
 
+    /// Wait for the compositor to report the requested or accepted frame. Give a delayed resize
+    /// time to arrive before treating repeated samples of the old size as a settled result.
+    private func waitForPlacement(_ p: WindowSizer.Placement, from before: CGRect?, to dest: CGRect) async
+        -> (frame: CGRect, settled: Bool)? {
+        let started = Date()
+        let reported = WindowSizer.frame(of: p.element)
+        let taken = reported.flatMap { frame in
+            before.map { Self.sameSize(frame.size, $0.size) } == true ? nil : frame
+        }
+        let deadline = started.addingTimeInterval(taken == nil ? 0.5 : 1.0)
+        var last: CGRect?
+        var repeated = 0
+        while Date() < deadline {
+            if let live = WindowSizer.liveBounds(of: p.windowID) {
+                if Self.close(live, dest) || taken.map({ Self.close(live, $0) }) == true {
+                    return (live, true)
+                }
+                repeated = last == live ? repeated + 1 : 0
+                last = live
+                let stillAtOldSize = before.map { Self.sameSize(live.size, $0.size) } == true
+                if repeated >= 3, !stillAtOldSize || (taken == nil && Date().timeIntervalSince(started) >= 0.15) {
+                    return (live, true)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return last.map { ($0, false) }
+    }
+
     // MARK: Geometry (pure; the numbers in CLAUDE.md come from these)
 
     /// The size the window should have on the virtual display, in Mac points: the client's panel
@@ -408,45 +437,26 @@ final class VirtualStage {
                     releaseWindow()
                     throw Failure.moveRefused(err)
                 }
-                // Wait for the window server to show the move, no blind sleep: until the frame is at
-                // `dest` or has stopped changing (an app that clamps settles somewhere else).
-                // The window list shows a resize only once the app commits it; an AppKit window's AX
-                // frame has the new size as soon as the writes return. 1Password (Electron) was still
-                // listed at its old size three reads after the writes, so the old frame passed for
-                // settled and became the crop (2026-09-23). So when AX reports a new size, stillness
-                // counts only once the listed size has changed too, the list showing AX's frame ends
-                // the wait, and the deadline is 1 s. When AX reports the old size, the app refused it
-                // (a minimum in both dimensions) and stillness counts at once, as before: waiting for
-                // a change that never comes would freeze each such restart for the whole deadline. An
-                // app that applies a size after answering the write (AX lags too) reads as a refusal
-                // and is left to the catalog's next poll, as before.
-                var taken: CGRect?                            // what AX says the app took, if a new size
-                if let before, let f = WindowSizer.frame(of: p.element), !Self.sameSize(f.size, before.size) { taken = f }
-                var stillnessCounts = taken == nil
-                var settled = false
-                var same = 0
-                var last = before
-                let deadline = Date().addingTimeInterval(taken == nil ? 0.5 : 1.0)
-                while Date() < deadline {
-                    let now = WindowSizer.liveBounds(of: p.windowID)
-                    if let now, Self.close(now, dest) { last = now; settled = true; break }
-                    if let now, let taken, Self.close(now, taken) { last = now; settled = true; break }
-                    // Only the old size is suspect: a window the list no longer shows is not waited for.
-                    if let before, now.map({ Self.sameSize($0.size, before.size) }) != true { stillnessCounts = true }
-                    same = (now == last) ? same + 1 : 0
-                    last = now
-                    if stillnessCounts, same >= 3 { settled = true; break }
-                    try? await Task.sleep(for: .milliseconds(20))
+                var placementResult = await waitForPlacement(p, from: before, to: dest)
+                // A move can be accepted while the size write is ignored. Retry once after macOS
+                // has processed the move, giving the size and the final position separate turns.
+                if let first = placementResult,
+                   Self.fraction(of: first.frame, inside: displayBounds) < 0.9
+                       || (!Self.sameSize(first.frame.size, dest.size)
+                           && before.map({ Self.sameSize(first.frame.size, $0.size) }) == true) {
+                    print("\(p.appName): retrying virtual display placement at \(Self.fmt(dest))")
+                    await sizer.retryPlacement(p, to: dest)
+                    placementResult = await waitForPlacement(p, from: first.frame, to: dest) ?? placementResult
                 }
-                guard let moved = last ?? WindowSizer.liveBounds(of: p.windowID) else {
+                guard let result = placementResult else {
                     releaseWindow()
                     throw Failure.windowMissing
                 }
-                live = moved
+                live = result.frame
                 // "from" is where this move started: a re-place of the staged window starts on the
                 // virtual display, not at the home frame `placement` keeps for the way back.
                 print("Moved \(p.appName) — \(p.title) from \(before.map(Self.fmt) ?? "(unlisted)") to \(Self.fmt(live)) in \(Self.ms(since: t0)) ms (asked \(Self.fmt(dest)))"
-                      + (settled ? "" : "; not settled by the deadline"))
+                      + (result.settled ? "" : "; not settled by the deadline"))
             }
             let oversized = live.width > usable.width + 2 || live.height > usable.height + 2
             if oversized, attempt == 0 {
