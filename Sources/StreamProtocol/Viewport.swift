@@ -35,12 +35,15 @@ public struct Viewport: Codable, Hashable {
     /// (the 800-point floor). An older host skips the key; a host never refuses a viewport for it (`ViewportBounds.screen`
     /// takes one within its bounds, else none), and a device holds it (`held`).
     public var screen: ViewportScreen?
+    /// Fit windows picked by this device on their current display. Nil is the host's usual policy.
+    public var keepWindowOnDisplay: Bool?
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
-                room: ViewportRoom? = nil, screen: ViewportScreen? = nil) {
+                room: ViewportRoom? = nil, screen: ViewportScreen? = nil, keepWindowOnDisplay: Bool? = nil) {
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
         self.room = room
         self.screen = screen
+        self.keepWindowOnDisplay = keepWindowOnDisplay
     }
 }
 
