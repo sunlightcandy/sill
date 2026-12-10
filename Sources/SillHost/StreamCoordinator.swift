@@ -110,8 +110,6 @@ package final class StreamCoordinator {
     /// `--virtual-display`, or the app's setting. Every branch this adds is behind this flag;
     /// without it the coordinator behaves as before. It changes only inside `select` (`adopt`).
     private var virtualDisplay: Bool { config.virtualDisplay }
-    private var keepPickedWindowOnDisplay = false
-    private var stagePickedWindow: Bool { virtualDisplay && !keepPickedWindowOnDisplay }
     /// This process runs NSApplication's event loop (the app always, the CLI under
     /// --virtual-display), so `NSWorkspace.frontmostApplication` is current (see `activePID`).
     /// The virtual display needs that loop too: without it the setting is forced off.
@@ -224,7 +222,7 @@ package final class StreamCoordinator {
         }
     }
     private var rectCache: (id: CGWindowID, rect: CGRect, at: CFAbsoluteTime)?
-    private var pendingLaunch: (bundleID: String, keepWindowOnDisplay: Bool)?
+    private var pendingLaunch: String?
     private var switching = false
     /// Fallback virtual display created for Desktop mode on a headless Mac or closed-lid MacBook (#61): the Desktop
     /// role's display, made and removed by SillDisplays, as every display of Sill's.
@@ -358,7 +356,7 @@ package final class StreamCoordinator {
     /// taken by select's defer. Never set during a switch to another source: the device's automatic
     /// Desktop request can land then (StreamClient's window list handling) and must not override
     /// the user's pick.
-    private var pickArrivedWhileSwitching: (source: StreamSource, keepWindowOnDisplay: Bool?)?
+    private var pickArrivedWhileSwitching: StreamSource?
     /// The display the Desktop's capture was built on (`desktopCapture`). When the catalog's Desktop
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
@@ -1906,8 +1904,7 @@ package final class StreamCoordinator {
             // A pick from the device's switcher, or the device's own request (StreamClient's window
             // list: the Desktop at a connection's start or once the Mac stopped it, and after a move
             // what it watched, the Desktop or a window).
-            let keepOnDisplay = viewports[ObjectIdentifier(connection)]?.keepWindowOnDisplay == true
-            await handlePick(source, keepWindowOnDisplay: keepOnDisplay)
+            await handlePick(source)
         case .nextDisplay:
             // The Desktop button tapped while the Desktop streams (DesktopDisplays). A synthetic host's
             // Desktop is the test pattern, which has stops only under SILL_TEST_DISPLAYS.
@@ -1939,7 +1936,7 @@ package final class StreamCoordinator {
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID)
                     ?? catalog.installedAppURL(for: req.bundleID) else { return }
             gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
-            pendingLaunch = (req.bundleID, viewports[ObjectIdentifier(connection)]?.keepWindowOnDisplay == true)
+            pendingLaunch = req.bundleID
             let config = NSWorkspace.OpenConfiguration()
             // The launch itself takes no focus on the Mac. Its first window is then picked for the
             // device (`windowsChanged`), which in regular mode brings it forward like any pick.
@@ -2591,7 +2588,7 @@ package final class StreamCoordinator {
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps { await select(active); return }
-        if stagePickedWindow, stage.isStaged, case .window(let id) = active {
+        if virtualDisplay, stage.isStaged, case .window(let id) = active {
             // One restart: prepare re-places the window on the same display (the display is only
             // recreated if the envelope grew). The client's identical re-send after a switch is a
             // no-op through the 2 pt compare.
@@ -2607,7 +2604,7 @@ package final class StreamCoordinator {
         }
         // A previous virtual placement can have fallen back to real-window capture. Retry only
         // for a new panel size so the client's repeated viewport does not restart that stream.
-        if retryStage, stagePickedWindow, stage.disabledReason == nil, lockAllowed.virtualDisplay,
+        if retryStage, virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay,
            case .window = active {
             await select(active)
             return
@@ -2649,16 +2646,11 @@ package final class StreamCoordinator {
     /// user has picked since the watched window closed (StreamClient's window list); an older
     /// device, or a pick made before the device heard of the close, can still let it land during
     /// a restart that follows the user's pick, and then it is queued like the user's own.
-    private func handlePick(_ source: StreamSource, keepWindowOnDisplay: Bool? = nil) async {
+    private func handlePick(_ source: StreamSource) async {
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
         if switching {
-            if let restartOf, source != restartOf || changesWindowPlacement(keepWindowOnDisplay) {
-                pickArrivedWhileSwitching = (source, keepWindowOnDisplay)
-            }
+            if let r = restartOf, source != r { pickArrivedWhileSwitching = source }
             return
-        }
-        if case .window = source, let keepWindowOnDisplay {
-            keepPickedWindowOnDisplay = keepWindowOnDisplay
         }
         // A pick of a window the catalog lists is the person's choice of it as it shows now: a tab switch
         // still held for it (owed while it streamed, its follow held back by a switch in flight) is not
@@ -2666,10 +2658,6 @@ package final class StreamCoordinator {
         // tab since the device's list) keeps it, and the stream follows to the tab that shows.
         if case .window(let id) = source, catalog.window(id: id) != nil { catalog.tabSwaps[id] = nil }
         await select(source, bringForward: true)
-    }
-
-    private func changesWindowPlacement(_ preference: Bool?) -> Bool {
-        preference.map { $0 != keepPickedWindowOnDisplay } ?? false
     }
 
     /// Streams `source` in place of whatever streams now. Also how the host restarts the current
@@ -2720,14 +2708,14 @@ package final class StreamCoordinator {
                 }
             }
             if catalog.clientCount == 0 { pick = nil }
-            if let pick, pick.source != active || changesWindowPlacement(pick.keepWindowOnDisplay) {
+            if let pick, pick != active {
                 // The pick's own select fits the latest viewport. Run after it has started, the
                 // viewport tail would resize the old window, which `active` still names mid-switch.
                 viewportArrivedWhileSwitching = false
                 // Through the handler's rule again, not straight to `select`: another restart can
                 // start before this Task runs (a viewport's new rate, an encoder hang, a lost
                 // display), and `select` would drop the pick; the rule queues it behind that one.
-                Task { @MainActor in await self.handlePick(pick.source, keepWindowOnDisplay: pick.keepWindowOnDisplay) }
+                Task { @MainActor in await self.handlePick(pick) }
             } else if viewportArrivedWhileSwitching {
                 viewportArrivedWhileSwitching = false
                 Task { @MainActor in await self.applyViewportToActiveWindow(retryStage: retryStage) }
@@ -2823,7 +2811,7 @@ package final class StreamCoordinator {
             // The stage follows the selection. A different window sends the staged one home first
             // and keeps the display for the newcomer; the same window keeps its place (prepare then
             // skips the move); none or desktop puts the window back and removes the display.
-            if stagePickedWindow, case .window(let id) = source {
+            if case .window(let id) = source {
                 if let staged = stage.placement, staged.windowID != id {
                     await stage.leaveFullScreenIfNeeded()
                     stage.releaseWindow()
@@ -2891,7 +2879,7 @@ package final class StreamCoordinator {
             streamedPID = w.owningApplication.map { (window: id, pid: $0.processID) }
             title = Self.menuTitle(for: w)
             var size = w.frame.size
-            if stagePickedWindow, stage.disabledReason == nil, lockAllowed.virtualDisplay {
+            if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay {
                 let want = wantedStage(for: w)
                 // A window Sill sized in regular mode (the virtual display turned on while it
                 // streamed): the stage keeps the frame it would have gone back to as its way home.
@@ -5891,9 +5879,9 @@ package final class StreamCoordinator {
         // Locked, with no window streaming: the devices' list has no windows whatever changed, and no
         // launched app's window is picked (LockPolicy).
         if !lockAllowed.windows, !Self.isWindow(active) { return }
-        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending.bundleID }) {
+        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending }) {
             pendingLaunch = nil
-            await handlePick(.window(w.id), keepWindowOnDisplay: pending.keepWindowOnDisplay)
+            await select(.window(w.id), bringForward: true)   // launched from the device to use it: a pick
             return
         }
         // Open Apps on the Virtual Desktop: an app waited for has a window on screen now (a pick, where it cannot go there).

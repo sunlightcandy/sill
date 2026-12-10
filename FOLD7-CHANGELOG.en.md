@@ -4,10 +4,6 @@ English · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
 
 ## macOS test builds
 
-### 0.7.0 (build 4)
-
-With Fold7 0.1.6, resizes and captures a selected window on its current display without creating a virtual display for that window.
-
 ### 0.7.0 (build 3)
 
 Ports the window-resize fix to the Sill 0.7.0 codebase and keeps the existing Fold7 test app identifier. The test app is named Sill for Fold7. [View commit](https://github.com/sunlightcandy/sill/commit/ed2c8d638618ca8ed173a083c6b28b16ce67bb95)

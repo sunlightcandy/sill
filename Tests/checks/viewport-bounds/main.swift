@@ -57,13 +57,6 @@ check(B.refusal(vp(1, 1, 0.25)) == nil && B.refusal(vp(16384, 16384, 4)) == nil,
 check(B.refusal(vp(1117, 642, nil, fps: 120)) == nil && B.refusal(vp(1117, 642, nil, fps: -5)) == nil,
       "the rate is no part of it (wantedFPS holds it to 24…the Mac's limit)")
 
-let fold7 = try JSONDecoder().decode(Viewport.self, from: Data(
-    #"{"width":749,"height":832,"scale":1.0,"fps":60,"keepWindowOnDisplay":true}"#.utf8))
-check(fold7.keepWindowOnDisplay == true && B.held(fold7)?.keepWindowOnDisplay == true,
-      "Fold7 can request to fit on the current display")
-let legacy = try JSONDecoder().decode(Viewport.self, from: Data(#"{"width":749,"height":832,"fps":60}"#.utf8))
-check(legacy.keepWindowOnDisplay == nil, "older clients keep the usual Mac display policy")
-
 // Refused, with the field and its value in the host's line.
 check(B.refusal(vp(1e300, 1e300, 1)) == "width 1e+300 (1 to 16384 points), height 1e+300 (1 to 16384 points)",
       "the scan's {\"width\":1e300,\"height\":1e300,\"scale\":1}: both sides refused (\(B.refusal(vp(1e300, 1e300, 1)) ?? "taken"))")

@@ -4,10 +4,6 @@
 
 ## macOS 测试版
 
-### 0.7.0（构建 4）
-
-配合 Fold7 0.1.6，选中窗口时在原屏幕上调整尺寸和捕获，不为该窗口创建虚拟屏幕。
-
 ### 0.7.0（构建 3）
 
 将窗口旋转适配修复移植到 0.7.0 时代的 Sill 源码，保留原 Fold7 测试版的应用标识。测试应用显示为 Sill for Fold7。 [查看对应提交](https://github.com/sunlightcandy/sill/commit/ed2c8d638618ca8ed173a083c6b28b16ce67bb95)
