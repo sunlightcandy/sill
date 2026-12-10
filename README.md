@@ -1,5 +1,7 @@
 # Sill
 
+Fold7 changes · [English](FOLD7-CHANGELOG.en.md) · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
+
 Any window from your Mac, on your iPhone and iPad.
 
 Sill shows a window from your Mac, or the whole desktop, on your iPhone or
