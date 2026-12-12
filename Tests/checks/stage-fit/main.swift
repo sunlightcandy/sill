@@ -72,6 +72,51 @@ struct StageFitCheck {
         let unchanged = try await StageFit.place(target: fold, display: screen, read: { frame },
                                                 write: { _ in fatalError("unexpected write") }, pause: {})
         precondition(unchanged == fold)
+        // Deterministic Window Server clock. The old frame may change its
+        // origin without committing the AX size.
+        enum Missing: Error { case window }
+        for (name, delay, accepted, expected) in [
+            ("delayed", 700, Optional(fold.size), 700),
+            ("timeout", 1100, fold.size, 1000),
+            ("refused", 1100, home.size, 50),
+            ("unreadable", 1100, nil, 50),
+            ("clamped", 700, CGSize(width: 1000, height: 832), 700),
+            ("missing", 100, fold.size, 100)
+        ] {
+            let start = ContinuousClock.now
+            var elapsed = 0
+            var reads = 0
+            var timeout: Bool?
+            writes = []
+            frame = phone
+            do {
+                let result = try await StageFit.place(target: fold, display: screen, read: {
+                    if name == "missing" && elapsed >= delay { throw Missing.window }
+                    return frame
+                }, write: { change in
+                    writes.append(change)
+                    if case .position(let point) = change { frame.origin = point }
+                }, axSize: {
+                    precondition(writes == [.size(fold.size)])
+                    reads += 1
+                    return accepted
+                }, report: { _, actual, expired in
+                    timeout = expired
+                    precondition(elapsed == expected && actual == frame.size, "\(name) at \(elapsed) ms")
+                }, now: { start.advanced(by: .milliseconds(elapsed)) }, pause: {
+                    elapsed += 25
+                    precondition(elapsed <= 1100)
+                    if elapsed == 50 && name == "delayed" { frame.origin.y += 10 }
+                    if elapsed == delay { frame.size = accepted ?? home.size }
+                })
+                precondition(name != "missing" && timeout == (name == "timeout"))
+                precondition(result.size == (delay <= 1000 ? accepted : home.size))
+            } catch Missing.window {
+                precondition(name == "missing" && elapsed == expected && timeout == nil)
+            }
+            precondition(reads == 1 && writes.filter { if case .size = $0 { return true }; return false }.count == 1)
+            print("StageFit simulation: \(name) size wait \(expected) ms")
+        }
         print("StageFit: passed phone scale, panel, crossing, refusal, delayed rotation, constraints and exact fit")
     }
 }

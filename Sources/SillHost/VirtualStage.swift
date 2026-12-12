@@ -423,6 +423,9 @@ final class VirtualStage {
                     _ = try readFrame()
                     let error = sizer.apply(change, to: p)
                     guard error == .success else { throw Failure.moveRefused(error) }
+                }, axSize: { WindowSizer.frame(of: p.element)?.size }, report: { ax, actual, timedOut in
+                    let accepted = ax.map { ViewportBounds.whole($0) } ?? "unavailable"
+                    print("Stage size target=\(ViewportBounds.whole(dest.size)) AX=\(accepted) actual=\(ViewportBounds.whole(actual)) timeout=\(timedOut)")
                 })
                 print("Moved \(p.appName) — \(p.title) from \(before.map(Self.fmt) ?? "(unlisted)") to \(Self.fmt(live)) in \(Self.ms(since: t0)) ms (asked \(Self.fmt(dest)))")
             }

@@ -11,6 +11,9 @@ enum StageFit {
 
     static func place(target: CGRect, display: CGRect,
                       read: () throws -> CGRect, write: (Write) throws -> Void,
+                      axSize: () -> CGSize? = { nil },
+                      report: (CGSize?, CGSize, Bool) -> Void = { _, _, _ in },
+                      now: () -> ContinuousClock.Instant = { .now },
                       pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(25)) }) async throws -> CGRect {
         func inside(_ frame: CGRect) -> Bool {
             let overlap = display.intersection(frame)
@@ -46,8 +49,33 @@ enum StageFit {
         // Wait for the requested size before correcting the origin. Keep a
         // constrained result until the user requests Fit or changes the panel.
         if frame.size != target.size {
+            let before = frame.size
             try write(.size(target.size))
-            frame = try await settle(frame) { $0.size == target.size }
+            // As in upstream VirtualStage, AX can acknowledge a new size long
+            // before Window Server commits it. Position is a separate phase.
+            let ax = axSize()
+            let taken = ax.flatMap { $0 != before ? $0 : nil }
+            let deadline = now().advanced(by: .milliseconds(taken == nil ? 500 : 1000))
+            var last = before
+            var same = 0
+            var settled = false
+            repeat {
+                frame = try read()
+                let size = frame.size
+                same = size == last ? same + 1 : 0
+                last = size
+                let stillnessCounts = taken == nil || size != before
+                // A refusal can settle promptly. Give an intermediate animated
+                // size the same eight stable samples as the staged move.
+                if size == target.size || size == taken ||
+                    (stillnessCounts && same >= (size == before ? 3 : 8)) {
+                    settled = true
+                    break
+                }
+                if now() >= deadline { break }
+                try await pause()
+            } while true
+            report(ax, frame.size, !settled)
         }
         if frame.origin != target.origin {
             try write(.position(target.origin))

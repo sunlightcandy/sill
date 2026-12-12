@@ -4,6 +4,10 @@ English · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
 
 ## macOS test builds
 
+### 0.7.0 (build 6)
+
+When Accessibility accepts a resize, wait up to one second for Window Server to report the new size before capturing. Log the requested, accepted and observed sizes and any timeout. No extra resize requests.
+
 ### 0.7.0 (build 5)
 
 Move the window onto the virtual display before resizing it, then align the origin after the size settles. Android and iPhone use the same placement logic. Android Fit can explicitly retry the current window.
