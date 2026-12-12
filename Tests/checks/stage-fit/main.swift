@@ -121,6 +121,38 @@ struct StageFitCheck {
         precondition(late.origin == fold.origin && writes == [.position(fold.origin)])
         print("StageFit: fixed-size, move refusal, delayed AX, ten zooms and window isolation passed")
 
+        // Word has left the stage but still has the phone size. A delayed
+        // height change shifts its top edge before the final position write.
+        frame = CGRect(x: 1129, y: 200, width: 750, height: 832)
+        writes = []
+        ticks = 0
+        let returned = await StageFit.confirmHome(home, positionOnly: false, read: { frame }, write: {
+            writes.append($0)
+            if case .position(let point) = $0 { frame.origin = point }
+        }, pause: {
+            ticks += 1
+            if ticks == 32 { frame.size = home.size; frame.origin.y += 302 }
+        })
+        precondition(returned == home && writes == [.size(home.size), .position(home.origin)])
+        let exact = await StageFit.confirmHome(home, positionOnly: false, read: { home },
+                                               write: { _ in fatalError() }, pause: {})
+        let gone = await StageFit.confirmHome(home, positionOnly: false, read: { nil },
+                                              write: { _ in fatalError() }, pause: {})
+        precondition(exact == home && gone == nil)
+        frame = CGRect(origin: fold.origin, size: fixed.size)
+        writes = []
+        let fixedHome = await StageFit.confirmHome(fixed, positionOnly: true, read: { frame }, write: {
+            writes.append($0)
+            frame.origin = fixed.origin
+        }, pause: {})
+        precondition(fixedHome == fixed && writes == [.position(fixed.origin)])
+        frame = CGRect(origin: home.origin, size: CGSize(width: 1000, height: 832))
+        writes = []
+        ticks = 0
+        let limited = await StageFit.confirmHome(home, positionOnly: false, read: { frame },
+                                                write: { writes.append($0) }, pause: { ticks += 1 })
+        precondition(limited == frame && ticks <= 44 && writes == [.size(home.size)])
+
         // Deterministic Window Server clock. The old frame may change its
         // origin without committing the AX size.
         enum Missing: Error { case window }

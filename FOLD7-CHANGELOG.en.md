@@ -4,6 +4,10 @@ English · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
 
 ## macOS test builds
 
+### 0.7.0 (build 8)
+
+Verify the original window size and position after leaving the virtual display. Correct an incomplete restore before the next capture. Fixed-size windows still restore position only.
+
 ### 0.7.0 (build 7)
 
 Keep fixed-size windows at their native size on the virtual display and restore just their position. If a window cannot move, keep streaming it in place until the next explicit pick or Fit.

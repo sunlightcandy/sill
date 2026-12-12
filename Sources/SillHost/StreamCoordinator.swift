@@ -2798,13 +2798,13 @@ package final class StreamCoordinator {
         // this commit takes, not by the caller: any select can take that change, a restart
         // included (a newer value replaces the one that started it during the awaits above), and
         // a restart raises nothing on its own.
-        var cameHome = false
+        var cameHome: CGWindowID?
         if let first = pendingConfig {
             if config.virtualDisplay && !first.virtualDisplay {
                 // The virtual display block below is skipped once the flag reads off: send the
                 // window home now, and re-read the catalog so the .window lookup below gets its
                 // home frame, not the staged one.
-                cameHome = stage.isStaged
+                cameHome = stage.placement?.windowID
                 await stage.leaveFullScreenIfNeeded(); await stage.releaseHome()
                 if case .window = source { await catalog.refreshWindows() }
                 leftStage = true
@@ -2825,7 +2825,7 @@ package final class StreamCoordinator {
         // The devices' links: judged afresh when the stream comes back at another quality or not at
         // all, kept through a restart that keeps it (a window picked, a rotation, a resize).
         judgeLinks(source == .none ? nil : LinkJudge.Quality(bitrate: bitrate, fps: fps, captureScale: Double(captureScale)))
-        let comeForward = bringForward || cameHome
+        let comeForward = bringForward || cameHome != nil
 
         if virtualDisplay {
             // The stage follows the selection. A different window sends the staged one home first
@@ -2834,7 +2834,7 @@ package final class StreamCoordinator {
             if case .window(let id) = source {
                 if let staged = stage.placement, staged.windowID != id {
                     await stage.leaveFullScreenIfNeeded()
-                    stage.releaseWindow()
+                    await stage.releaseHome(keepingDisplay: true)
                 }
             } else {
                 // The display goes once the window server shows the window home (StageRelease: as it went in the
@@ -2961,7 +2961,10 @@ package final class StreamCoordinator {
                 // Fit the window to the client's panel before capture starts, so the stream comes up
                 // at the new size instead of restarting once the catalog notices. `w` is a snapshot
                 // with the old frame; the window server has the new one.
-                if acts, let resized = fitToViewport(w) { size = Self.liveBounds(of: id)?.size ?? resized }
+                if cameHome == id {
+                    // Do not immediately reapply the phone scale to the just-restored window.
+                    size = Self.liveBounds(of: id)?.size ?? size
+                } else if acts, let resized = fitToViewport(w) { size = Self.liveBounds(of: id)?.size ?? resized }
                 describe = "\(w.owningApplication?.applicationName ?? "?") — \(w.title ?? "")\(useSoftwareEncoder ? " (software encoder)" : "")"
             }
             if sourceRect == nil {

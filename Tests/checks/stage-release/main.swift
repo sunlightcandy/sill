@@ -172,7 +172,7 @@ if let quit = coordinator.range(of: "package func shutdownForExit() {") {
 check(coordinator.contains("guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }"),
       "a shutdown mid-switch keeps the synchronous way out")
 // A pick of another window keeps the display: the old window home, nothing removed.
-check(coordinator.contains("if let staged = stage.placement, staged.windowID != id {\n                    await stage.leaveFullScreenIfNeeded()\n                    stage.releaseWindow()\n                }"),
+check(coordinator.contains("if let staged = stage.placement, staged.windowID != id {\n                    await stage.leaveFullScreenIfNeeded()\n                    await stage.releaseHome(keepingDisplay: true)\n                }"),
       "a pick of another window keeps the display (releaseWindow alone)")
 
 print(failed == 0 ? "stage-release: \(passed) checks passed (the model: \(cases) commit times each way; the old order lost \(oldOrderLost))"

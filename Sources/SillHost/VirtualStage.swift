@@ -690,7 +690,7 @@ final class VirtualStage {
     func releaseWindow() {
         if let p = placement {
             let ok = sizer.restore(p)
-            print(ok ? "Restored \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame))"
+            print(ok ? "Requested restore of \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame))"
                      : "Could not restore \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame)); position not yet confirmed")
             Stats.shared.bump("vd.restored")
             lastReleased = (p.windowID, p.element)   // for the eviction scan that may follow at once
@@ -736,11 +736,13 @@ final class VirtualStage {
     /// sends it home itself) is waited for too. The display waits at most `StageRelease.commitDeadline`; once it has gone
     /// the window is watched for `StageRelease.afterLook` and put back once if macOS moved it. A teardown during the wait
     /// (Quit, a signal) removes the display itself, and this way out ends there. A pick of another window keeps the
-    /// display (`releaseWindow` alone), as before.
-    func releaseHome() async {
+    /// display and waits for the original frame before staging the next window.
+    func releaseHome() async { await releaseHome(keepingDisplay: false) }
+
+    func releaseHome(keepingDisplay: Bool) async {
         releaseWindow()
         guard let d = display, d.isAlive, let w = homeward, w.from == d.displayID else {
-            destroyDisplay()
+            if !keepingDisplay { destroyDisplay() }
             return
         }
         let stageBounds = CGDisplayBounds(d.displayID)
@@ -760,15 +762,29 @@ final class VirtualStage {
             // A teardown removed the display meanwhile (it is gone, or no longer this one), or a staging holds it again.
             guard display === d, d.isAlive, placement == nil else { return }
         }
-        let name = "\(w.placement.appName)"
-        if w.placement.positionOnly {
-            let actual = WindowSizer.liveBounds(of: w.placement.windowID)
-            print("Stage restore id=\(w.placement.windowID) home=\(Self.fmt(w.placement.originalFrame)) actual=\(actual.map(Self.fmt) ?? "gone") left=\(left)")
-        }
-        destroyDisplay(note: left ? "\(name) home after \(Self.ms(since: t0)) ms"
-                                  : "\(name) was still on it after \(Self.ms(since: t0)) ms")
-        homeward = nil
         let p = w.placement
+        if !keepingDisplay {
+            destroyDisplay(note: left ? "\(p.appName) home after \(Self.ms(since: t0)) ms"
+                                      : "\(p.appName) was still on it after \(Self.ms(since: t0)) ms")
+        }
+        homeward = nil
+        let home = p.originalFrame
+        // Never pull a window onto a disconnected display, out of full screen,
+        // or back from a new selection. A refused move may already be home.
+        if !fullScreen && !WindowSizer.isFullScreen(p.element),
+           WindowSizer.displayFrames().contains(where: { $0 != stageBounds && $0.intersects(home) }) {
+            let actual = await StageFit.confirmHome(home, positionOnly: p.positionOnly, read: {
+                guard placement == nil, !Task.isCancelled else { return nil }
+                return WindowSizer.liveBounds(of: p.windowID)
+            }, write: { change in
+                let result = sizer.apply(change, to: p)
+                print("Stage home id=\(p.windowID) change=\(change) AX=\(WindowSizer.axErrorName(result))")
+            })
+            guard let actual else { return }
+            settled = actual
+            print("Stage home id=\(p.windowID) requested=\(Self.fmt(home)) actual=\(Self.fmt(actual)) sizeRestored=\(actual.size == home.size)")
+        }
+        if keepingDisplay { return }
         Task { @MainActor [weak self] in await self?.lookAfterRemoval(p, settled: settled) }
     }
 

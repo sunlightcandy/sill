@@ -13,6 +13,37 @@ enum StageFit {
         case size(CGSize)
     }
 
+    /// The first restore can commit the cross-display move but leave the
+    /// staged size behind. Verify after the move, before starting a new capture.
+    static func confirmHome(_ home: CGRect, positionOnly: Bool,
+                            read: () -> CGRect?, write: (Write) -> Void,
+                            pause: () async -> Void = { try? await Task.sleep(for: .milliseconds(25)) }) async -> CGRect? {
+        // Allow the window server to finish the original move and any
+        // displacement caused by removing the virtual display.
+        for _ in 0..<4 { await pause() }
+        guard var frame = read() else { return nil }
+        if !positionOnly && frame.size != home.size {
+            write(.size(home.size))
+            for _ in 0..<40 {
+                await pause()
+                guard let live = read() else { return nil }
+                frame = live
+                if frame.size == home.size { break }
+            }
+        }
+        // A height change can displace the top edge, including on Word.
+        if frame.origin != home.origin {
+            write(.position(home.origin))
+            for _ in 0..<20 {
+                await pause()
+                guard let live = read() else { return nil }
+                frame = live
+                if frame.origin == home.origin { break }
+            }
+        }
+        return frame
+    }
+
     static func place(target: CGRect, display: CGRect,
                       read: () throws -> CGRect, write: (Write) throws -> Void,
                       canResize: Bool = true, sizeRefused: () -> Void = {},
