@@ -439,6 +439,8 @@ package final class StreamCoordinator {
     /// the switch is done, so a rotation during a restart is not lost.
     private var viewportArrivedWhileSwitching = false
     private var viewportSizeChangedWhileSwitching = false
+    private struct StageFitRequest: Decodable { let fitWindowID: CGWindowID? }
+    private var fitWindowWhileSwitching: CGWindowID?
     /// The last client left mid-switch, when `select(.none)` would have been refused (or `active`
     /// still named the old source): applied once the switch settles, if the room is still empty.
     /// Matters most with `--virtual-display`, where a switch can take seconds and would otherwise
@@ -2036,6 +2038,8 @@ package final class StreamCoordinator {
                 return
             }
             let id = ObjectIdentifier(connection)
+            // Optional one-shot Fit for the named window, never stored in the viewport.
+            let fit = Wire.decode(StageFitRequest.self, from: message.payload)
             // Aa set to Off by the device that had fitted a window: the windows Sill sized go back to
             // their own frames now, as when they stop streaming, not at the end of the session (#179).
             // Per connection: another device's viewport without a scale ends nobody's fit.
@@ -2059,6 +2063,7 @@ package final class StreamCoordinator {
             let flipWaited = flipWait == id
             if flipWaited { flipWait = nil }
             if switching {
+                fitWindowWhileSwitching = fit?.fitWindowID
                 viewportArrivedWhileSwitching = true
                 viewportSizeChangedWhileSwitching = viewportSizeChangedWhileSwitching || panelChanged
                 return
@@ -2066,7 +2071,7 @@ package final class StreamCoordinator {
             // The streamed window went back to its own size: the stream restarts at it now, as after a
             // fit (`applyViewportToActiveWindow`), not at the catalog's next look up to 2 s later.
             if restored { await catalog.refreshWindows() }
-            await applyViewportToActiveWindow(retryStage: panelChanged)
+            await applyViewportToActiveWindow(retryStage: panelChanged, forceWindow: fit?.fitWindowID)
             if flipWaited { await applyPending() }
         case .pairingWanted:
             // "Show your pairing code" (Pair This iPad…): only from a device near the Mac (the home
@@ -2584,10 +2589,13 @@ package final class StreamCoordinator {
     /// catalog's resize check (`windowsChanged`) already restarts the pipeline when the window's
     /// size changes; refreshing now just saves waiting up to two seconds for its next poll.
     /// The desktop and nothing-streaming ignore viewports.
-    private func applyViewportToActiveWindow(retryStage: Bool) async {
+    private func applyViewportToActiveWindow(retryStage: Bool, forceWindow: CGWindowID?) async {
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
-        if active != .none, streamRate(for: active) != fps { await select(active); return }
+        if active != .none, streamRate(for: active) != fps {
+            await select(active, forceFit: forceWindow.map { active == .window($0) } ?? false)
+            return
+        }
         if virtualDisplay, stage.isStaged, case .window(let id) = active {
             // One restart: prepare re-places the window on the same display (the display is only
             // recreated if the envelope grew). The client's identical re-send after a switch is a
@@ -2598,8 +2606,9 @@ package final class StreamCoordinator {
             // select can have run to completion meanwhile: only restart if `id` is still active.
             guard let w = found, case .window(let now) = active, now == id else { return }
             let want = wantedStage(for: w)
-            if stage.matches(windowID: id, size: want.size) { return }
-            await select(.window(id))
+            let force = forceWindow == id
+            if !force && stage.matches(windowID: id, size: want.size) { return }
+            await select(.window(id), forceFit: force)
             return
         }
         // A previous virtual placement can have fallen back to real-window capture. Retry only
@@ -2676,7 +2685,7 @@ package final class StreamCoordinator {
     /// of a window never gets here while locked (`handle` refuses it). The gate is read again after each
     /// await that could let a lock in: before a window is staged and before any capture starts. Unlocked,
     /// a pick forgets the window that would have come back.
-    func select(_ source: StreamSource, bringForward: Bool = false) async {
+    func select(_ source: StreamSource, bringForward: Bool = false, forceFit: Bool = false) async {
         guard !switching, !shuttingDown else { return }
         var source = source
         switch restore.select(source, active: active, pick: bringForward, reading: lockReading, offConsoleView: lockGate.offConsoleView) {
@@ -2689,6 +2698,8 @@ package final class StreamCoordinator {
         restartOf = (source == active && source != .none) ? source : nil
         defer {
             switching = false
+            let forceWindow = fitWindowWhileSwitching
+            fitWindowWhileSwitching = nil
             let retryStage = viewportSizeChangedWhileSwitching
             viewportSizeChangedWhileSwitching = false
             restartOf = nil
@@ -2718,7 +2729,7 @@ package final class StreamCoordinator {
                 Task { @MainActor in await self.handlePick(pick) }
             } else if viewportArrivedWhileSwitching {
                 viewportArrivedWhileSwitching = false
-                Task { @MainActor in await self.applyViewportToActiveWindow(retryStage: retryStage) }
+                Task { @MainActor in await self.applyViewportToActiveWindow(retryStage: retryStage, forceWindow: forceWindow) }
             }
             // Settings, or a flip between the home and the away quality, that came in meanwhile; a
             // no-op when the pick's select commits them first.
@@ -2888,7 +2899,7 @@ package final class StreamCoordinator {
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
-                                                           refreshHz: fps, home: home)
+                                                           refreshHz: fps, home: home, forceFit: forceFit)
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
                     filter = prepared.filter

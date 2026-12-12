@@ -4,6 +4,10 @@
 
 ## macOS 测试版
 
+### 0.7.0（构建 5）
+
+安卓和 iPhone 共用虚拟屏窗口适配流程。先确认窗口移入，再设置目标尺寸并校正位置。安卓可点 Fit 重新适配当前窗口。
+
 ### 0.7.0（构建 3）
 
 将窗口旋转适配修复移植到 0.7.0 时代的 Sill 源码，保留原 Fold7 测试版的应用标识。测试应用显示为 Sill for Fold7。 [查看对应提交](https://github.com/sunlightcandy/sill/commit/ed2c8d638618ca8ed173a083c6b28b16ce67bb95)

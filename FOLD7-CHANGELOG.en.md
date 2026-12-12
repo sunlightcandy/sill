@@ -4,6 +4,10 @@ English · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
 
 ## macOS test builds
 
+### 0.7.0 (build 5)
+
+Move the window onto the virtual display before resizing it, then align the origin after the size settles. Android and iPhone use the same placement logic. Android Fit can explicitly retry the current window.
+
 ### 0.7.0 (build 3)
 
 Ports the window-resize fix to the Sill 0.7.0 codebase and keeps the existing Fold7 test app identifier. The test app is named Sill for Fold7. [View commit](https://github.com/sunlightcandy/sill/commit/ed2c8d638618ca8ed173a083c6b28b16ce67bb95)

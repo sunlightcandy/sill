@@ -273,49 +273,11 @@ final class VirtualStage {
         abs(a.minX - b.minX) <= t && abs(a.minY - b.minY) <= t && abs(a.width - b.width) <= t && abs(a.height - b.height) <= t
     }
 
-    private static func sameSize(_ a: CGSize, _ b: CGSize, within t: CGFloat = 2) -> Bool {
-        abs(a.width - b.width) <= t && abs(a.height - b.height) <= t
-    }
-
     private static func fmt(_ r: CGRect) -> String {
         String(format: "(%.0f,%.0f,%.0f×%.0f)", r.minX, r.minY, r.width, r.height)
     }
 
     private static func ms(since t: Date) -> Int { Int(Date().timeIntervalSince(t) * 1000) }
-
-    /// The window list can lag behind Accessibility, and both can briefly report an old or
-    /// intermediate size during a re-fit. Accept the requested frame immediately. Otherwise,
-    /// let a re-fit settle on the window server before deciding whether it needs another write.
-    private func waitForPlacement(_ p: WindowSizer.Placement, from before: CGRect?, to dest: CGRect,
-                                  refitting: Bool) async -> (frame: CGRect?, settled: Bool) {
-        let taken = WindowSizer.frame(of: p.element).flatMap { frame in
-            before.map { !Self.sameSize(frame.size, $0.size) } == true ? frame : nil
-        }
-        var stillnessCounts = taken == nil || refitting
-        var stableSince = ContinuousClock.now
-        var same = 0
-        var last = before
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(taken == nil ? 500 : 1000))
-        while ContinuousClock.now < deadline {
-            let now = WindowSizer.liveBounds(of: p.windowID)
-            if let now, Self.close(now, dest) { return (now, true) }
-            if !refitting, let now, let taken, Self.close(now, taken) { return (now, true) }
-            if let before, now.map({ Self.sameSize($0.size, before.size) }) != true { stillnessCounts = true }
-            if now == last {
-                same += 1
-            } else {
-                same = 0
-                stableSince = .now
-            }
-            last = now
-            if stillnessCounts, same >= 3,
-               !refitting || now == nil || ContinuousClock.now - stableSince >= .milliseconds(160) {
-                return (now ?? WindowSizer.liveBounds(of: p.windowID), true)
-            }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return (last ?? WindowSizer.liveBounds(of: p.windowID), false)
-    }
 
     // MARK: Staging
 
@@ -330,7 +292,7 @@ final class VirtualStage {
     /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
     /// the window's frame as it is found. Only a window not already staged takes it.
     func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
-                 home: CGRect? = nil) async throws -> Prepared {
+                 home: CGRect? = nil, forceFit: Bool = false) async throws -> Prepared {
         self.refreshHz = refreshHz
         // (1) A run-level decision already made.
         if let why = disabledReason { throw Failure.disabled(why) }
@@ -442,45 +404,27 @@ final class VirtualStage {
             // second try the first try's move is the last placement, and a display `ensureDisplay`
             // reused still holds the previous prepare's sizes.
             var leftAt: CGRect?
-            if attempt == 0, !wasFullScreen, let placedSize, let askedDest, Self.close(askedDest, dest) {
+            if !forceFit, attempt == 0, !wasFullScreen, let placedSize, askedDest == dest {
                 leftAt = CGRect(origin: dest.origin, size: placedSize)
             }
-            if let before, Self.close(before, dest) || leftAt.map({ Self.close(before, $0) }) == true,
+            if let before, before == dest || leftAt.map({ Self.close(before, $0) }) == true,
                Self.fraction(of: before, inside: displayBounds) >= 0.9 {
                 live = before                                 // already there (encoder hang, keyframe restart, a clamped size): no flicker
             } else {
                 if cursorBefore == nil { cursorBefore = CGEvent(source: nil)?.location }
                 let t0 = Date()
-                let err = sizer.move(p, to: dest)
-                guard err == .success else {
-                    releaseWindow()
-                    throw Failure.moveRefused(err)
+                func readFrame() throws -> CGRect {
+                    guard display?.displayID == d.displayID, d.isAlive,
+                          placement?.windowID == p.windowID else { throw Failure.neverOnline }
+                    guard let rect = WindowSizer.liveBounds(of: p.windowID) else { throw Failure.windowMissing }
+                    return rect
                 }
-                // Give a changed viewport one extra attempt on the same staged window.
-                // A first placement and a restart at the same size keep their existing timing.
-                let refitting = attempt == 0 && !wasFullScreen
-                    && askedDest.map { !Self.sameSize($0.size, dest.size) } == true
-                var result = await waitForPlacement(p, from: before, to: dest, refitting: refitting)
-                if refitting, let frame = result.frame, !Self.close(frame, dest),
-                   display?.displayID == d.displayID, d.isAlive, placement?.windowID == p.windowID {
-                    print("\(p.appName): retrying virtual display placement; read \(Self.fmt(frame)), asked \(Self.fmt(dest))")
-                    sizer.retrySize(p, to: dest.size)
-                    try? await Task.sleep(for: .milliseconds(80))
-                    guard display?.displayID == d.displayID, d.isAlive, placement?.windowID == p.windowID else {
-                        throw Failure.neverOnline
-                    }
-                    sizer.retryPosition(p, to: dest.origin)
-                    result = await waitForPlacement(p, from: frame, to: dest, refitting: true)
-                }
-                guard let moved = result.frame else {
-                    releaseWindow()
-                    throw Failure.windowMissing
-                }
-                live = moved
-                // "from" is where this move started: a re-place of the staged window starts on the
-                // virtual display, not at the home frame `placement` keeps for the way back.
-                print("Moved \(p.appName) — \(p.title) from \(before.map(Self.fmt) ?? "(unlisted)") to \(Self.fmt(live)) in \(Self.ms(since: t0)) ms (asked \(Self.fmt(dest)))"
-                      + (result.settled ? "" : "; not settled by the deadline"))
+                live = try await StageFit.place(target: dest, display: displayBounds, read: readFrame, write: { change in
+                    _ = try readFrame()
+                    let error = sizer.apply(change, to: p)
+                    guard error == .success else { throw Failure.moveRefused(error) }
+                })
+                print("Moved \(p.appName) — \(p.title) from \(before.map(Self.fmt) ?? "(unlisted)") to \(Self.fmt(live)) in \(Self.ms(since: t0)) ms (asked \(Self.fmt(dest)))")
             }
             let oversized = live.width > usable.width + 2 || live.height > usable.height + 2
             if oversized, attempt == 0 {

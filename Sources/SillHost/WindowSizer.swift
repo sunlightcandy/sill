@@ -295,15 +295,12 @@ final class WindowSizer {
         return first
     }
 
-    /// Repeat the size and position writes separately when a staged resize did not land.
-    func retrySize(_ p: Placement, to size: CGSize) {
-        guard Self.liveBounds(of: p.windowID) != nil else { return }
-        _ = Self.set(p.element, size: size)
-    }
-
-    func retryPosition(_ p: Placement, to position: CGPoint) {
-        guard Self.liveBounds(of: p.windowID) != nil else { return }
-        _ = Self.set(p.element, position: position)
+    /// A single staged write. The stage checks live ownership before each step.
+    func apply(_ change: StageFit.Write, to p: Placement) -> AXError {
+        switch change {
+        case .position(let point): return Self.set(p.element, position: point)
+        case .size(let size): return Self.set(p.element, size: size)
+        }
     }
 
     /// Puts the window back where `placement(for:)` found it. True when it is back, or there is
