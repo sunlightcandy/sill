@@ -4,6 +4,10 @@ English · [简体中文](FOLD7-CHANGELOG.zh-CN.md)
 
 ## macOS test builds
 
+### 0.7.0 (build 7)
+
+Keep fixed-size windows at their native size on the virtual display and restore just their position. If a window cannot move, keep streaming it in place until the next explicit pick or Fit.
+
 ### 0.7.0 (build 6)
 
 When Accessibility accepts a resize, wait up to one second for Window Server to report the new size before capturing. Log the requested, accepted and observed sizes and any timeout. No extra resize requests.

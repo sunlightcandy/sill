@@ -72,6 +72,55 @@ struct StageFitCheck {
         let unchanged = try await StageFit.place(target: fold, display: screen, read: { frame },
                                                 write: { _ in fatalError("unexpected write") }, pause: {})
         precondition(unchanged == fold)
+        // A fixed window accepts a move but never a size, including when an AX
+        // position write reports failure despite a successful live move.
+        let fixed = CGRect(x: 733, y: 108, width: 900, height: 568)
+        for known in [true, false] {
+            frame = fixed
+            writes = []
+            var positionOnly = known
+            let staged = try await StageFit.place(target: fold, display: screen, read: { frame }, write: { change in
+                writes.append(change)
+                if case .position(let point) = change { frame.origin = point }
+                throw StageFit.Refused()
+            }, canResize: !known, sizeRefused: { positionOnly = true }, pause: {})
+            precondition(positionOnly && staged.size == fixed.size && screen.contains(staged))
+            precondition(writes == (known ? [.position(fold.origin)] : [.position(fold.origin), .size(fold.size)]))
+            for i in 0..<10 {
+                let unchanged = try await StageFit.place(target: i.isMultiple(of: 2) ? phone : fold,
+                    display: screen, read: { frame }, write: { _ in fatalError("unexpected write on zoom") },
+                    canResize: !positionOnly, pause: {})
+                precondition(unchanged == staged)
+            }
+        }
+        frame = fixed
+        writes = []
+        let stayed = try await StageFit.place(target: fold, display: screen, read: { frame }, write: {
+            writes.append($0)
+            throw StageFit.Refused()
+        }, pause: {})
+        precondition(stayed == fixed && writes == [.position(fold.origin), .position(fold.origin)])
+        var hold = StageFailureHold()
+        hold.record(27557, pid: 10)
+        for _ in 0..<10 { precondition(hold.blocks(27557, pid: 10)) }
+        precondition(!hold.blocks(14574, pid: 11) && !hold.blocks(34250, pid: 12))
+        precondition(!hold.blocks(27557, pid: 13))
+        hold = StageFailureHold()
+        precondition(!hold.blocks(27557, pid: 10))
+        // A busy AX service can commit the move after it stops answering.
+        frame = fixed
+        ticks = 0
+        writes = []
+        let late = try await StageFit.place(target: fold, display: screen, read: { frame }, write: {
+            writes.append($0)
+            throw StageFit.Refused()
+        }, canResize: false, pause: {
+            ticks += 1
+            if ticks == 6 { frame.origin = fold.origin }
+        })
+        precondition(late.origin == fold.origin && writes == [.position(fold.origin)])
+        print("StageFit: fixed-size, move refusal, delayed AX, ten zooms and window isolation passed")
+
         // Deterministic Window Server clock. The old frame may change its
         // origin without committing the AX size.
         enum Missing: Error { case window }

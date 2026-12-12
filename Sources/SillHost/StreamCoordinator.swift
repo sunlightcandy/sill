@@ -213,6 +213,7 @@ package final class StreamCoordinator {
         didSet {
             if case .window(let id) = active { catalog.activeWindowID = id } else { catalog.activeWindowID = nil }
             if active == .none { status.update { $0.stream = nil } }
+            if active == .none || active == .desktop { stageFailureHold = StageFailureHold() }
             server.setStreaming(active != .none)   // link keepalive ticks while a source is live
             // The Mac's cursor shape, never while it is locked (LockPolicy: another user's, or the lock screen's).
             cursorShapes.running = active != .none && lockAllowed.pointer
@@ -440,6 +441,7 @@ package final class StreamCoordinator {
     private var viewportArrivedWhileSwitching = false
     private var viewportSizeChangedWhileSwitching = false
     private struct StageFitRequest: Decodable { let fitWindowID: CGWindowID? }
+    private var stageFailureHold = StageFailureHold()
     private var fitWindowWhileSwitching: CGWindowID?
     /// The last client left mid-switch, when `select(.none)` would have been refused (or `active`
     /// still named the old source): applied once the switch settles, if the room is still empty.
@@ -1413,6 +1415,7 @@ package final class StreamCoordinator {
         awayRunning = away
         let old = config
         guard next != old else { return }
+        if old.virtualDisplay != next.virtualDisplay { stageFailureHold = StageFailureHold() }
         config = next
         // The listener's, not the pipeline's: StreamServer replaces it and connected devices keep streaming.
         if old.directWireless != next.directWireless { server.setPeerToPeer(next.directWireless) }
@@ -2556,7 +2559,8 @@ package final class StreamCoordinator {
     /// it later), is a fit for `fits`: the window goes back to its own frame when it stops streaming
     /// (`restoreFits`, issue #57). None once the host is shutting down: nothing would put it back.
     private func fitToViewport(_ window: SCWindow) -> CGSize? {
-        guard !shuttingDown, let v = viewport, let textScale = v.scale, textScale > 0, v.width > 0, v.height > 0 else { return nil }
+        guard !stageFailureHold.blocks(window.windowID, pid: window.owningApplication?.processID),
+              !shuttingDown, let v = viewport, let textScale = v.scale, textScale > 0, v.width > 0, v.height > 0 else { return nil }
         let target = CGSize(width: (v.width / textScale).rounded(), height: (v.height / textScale).rounded())
         let current = Self.liveBounds(of: window.windowID)?.size ?? window.frame.size
         if abs(current.width - target.width) <= 2, abs(current.height - target.height) <= 2 { return nil }
@@ -2611,12 +2615,16 @@ package final class StreamCoordinator {
             await select(.window(id), forceFit: force)
             return
         }
-        // A previous virtual placement can have fallen back to real-window capture. Retry only
-        // for a new panel size so the client's repeated viewport does not restart that stream.
-        if retryStage, virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay,
-           case .window = active {
-            await select(active)
-            return
+        // A failed move stays on the physical display across iPhone zoom,
+        // rotation and automatic capture restarts. Only a deliberate pick or Fit retries.
+        if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay,
+           case .window(let id) = active {
+            let force = forceWindow == id
+            if !force && stageFailureHold.blocks(id, pid: streamedPID?.pid) { return }
+            if retryStage || force {
+                await select(active, forceFit: force)
+                return
+            }
         }
         // A locked Mac sizes no window (LockPolicy): the one streaming at the lock gives way to the placeholder.
         // Nor does the off-console view (Accessibility acts in a session nobody at the device can use).
@@ -2694,6 +2702,7 @@ package final class StreamCoordinator {
         case .stay: return
         }
         switching = true
+        if source != active || bringForward || forceFit { stageFailureHold = StageFailureHold() }
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
         restartOf = (source == active && source != .none) ? source : nil
         defer {
@@ -2890,7 +2899,8 @@ package final class StreamCoordinator {
             streamedPID = w.owningApplication.map { (window: id, pid: $0.processID) }
             title = Self.menuTitle(for: w)
             var size = w.frame.size
-            if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay {
+            if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay,
+               !stageFailureHold.blocks(id, pid: w.owningApplication?.processID) {
                 let want = wantedStage(for: w)
                 // A window Sill sized in regular mode (the virtual display turned on while it
                 // streamed): the stage keeps the frame it would have gone back to as its way home.
@@ -2899,7 +2909,7 @@ package final class StreamCoordinator {
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
-                                                           refreshHz: fps, home: home, forceFit: forceFit)
+                                                           refreshHz: fps, home: home, forceFit: forceFit || bringForward)
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
                     filter = prepared.filter
@@ -2914,6 +2924,14 @@ package final class StreamCoordinator {
                     if !lockAllowed.windows { await lockedMidSwitch(source); return }
                     print("Virtual display fallback for \(w.owningApplication?.applicationName ?? "?"): \(error). Streaming the real window instead.")
                     Stats.shared.bump("vd.fallback")
+                    if let failure = error as? VirtualStage.Failure {
+                        switch failure {
+                        case .moveRefused, .notOnDisplay, .axWindowNotFound:
+                            stageFailureHold.record(id, pid: w.owningApplication?.processID)
+                            print("Stage: holding real capture for window \(id) until a pick or Fit")
+                        default: break
+                        }
+                    }
                     await stage.releaseHome()
                     // For the menu: why this window streams in place, and whether the stage gave up
                     // for the run (it does after repeated display creation failures).

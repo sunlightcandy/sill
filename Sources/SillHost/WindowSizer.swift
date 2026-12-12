@@ -134,11 +134,12 @@ final class WindowSizer {
         let originalFrame: CGRect
         let appName: String
         let title: String
+        var positionOnly = false
 
         /// The same window with `frame` as its way home: the virtual display staging a window Sill
         /// had fitted, and a fitted window going back (WindowRestore).
         func homed(at frame: CGRect) -> Placement {
-            Placement(windowID: windowID, pid: pid, element: element, originalFrame: frame, appName: appName, title: title)
+            Placement(windowID: windowID, pid: pid, element: element, originalFrame: frame, appName: appName, title: title, positionOnly: positionOnly)
         }
     }
 
@@ -295,6 +296,13 @@ final class WindowSizer {
         return first
     }
 
+    /// A failed query is unknown, not evidence of a fixed-size window.
+    func writable(_ element: AXUIElement, _ attribute: String) -> Bool? {
+        var result = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(element, attribute as CFString, &result) == .success else { return nil }
+        return result.boolValue
+    }
+
     /// A single staged write. The stage checks live ownership before each step.
     func apply(_ change: StageFit.Write, to p: Placement) -> AXError {
         switch change {
@@ -308,13 +316,20 @@ final class WindowSizer {
     /// real display: if its original display has gone meanwhile, it is nudged onto the main one.
     @discardableResult
     func restore(_ p: Placement) -> Bool {
-        var err = move(p, to: p.originalFrame)
+        func putBack() -> AXError {
+            if p.positionOnly {
+                if let live = Self.liveBounds(of: p.windowID), live.origin == p.originalFrame.origin { return .success }
+                return Self.set(p.element, position: p.originalFrame.origin)
+            }
+            return move(p, to: p.originalFrame)
+        }
+        var err = putBack()
         if err == .invalidUIElement { return true }   // gone: nothing to restore
         if err == .cannotComplete {
             // Also what a messaging timeout returns, so ask the window server whether the window
             // still exists before treating it as gone; a busy app gets one more try.
             guard Self.liveBounds(of: p.windowID) != nil else { return true }
-            err = move(p, to: p.originalFrame)
+            err = putBack()
         }
         if let live = Self.liveBounds(of: p.windowID), !Self.onAnyScreen(live),
            let area = Self.visibleArea(around: CGDisplayBounds(CGMainDisplayID())) {
@@ -322,6 +337,13 @@ final class WindowSizer {
             let origin = WindowRestore.keep(live, in: area)
             _ = Self.set(p.element, position: origin)
             print("Window placement: \(p.appName)'s original display is gone; moved it onto the main display at \(Int(origin.x)),\(Int(origin.y)).")
+        }
+        if p.positionOnly {
+            guard let live = Self.liveBounds(of: p.windowID) else { return true }
+            let home = p.originalFrame.origin
+            let reached = abs(live.minX - home.x) <= 2 && abs(live.minY - home.y) <= 2
+            print("Stage restore position-only id=\(p.windowID) AX=\(Self.axErrorName(err)) actual=\(live.origin) reached=\(reached)")
+            return reached
         }
         return err == .success
     }

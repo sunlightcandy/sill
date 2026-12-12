@@ -4,6 +4,10 @@ import Foundation
 /// already resolved from the device viewport and its optional text scale.
 @MainActor
 enum StageFit {
+    /// A rejected AX write may still have moved the window. Keep fatal
+    /// errors (permission loss, dead elements and displays) on the throwing path.
+    struct Refused: Error {}
+
     enum Write: Equatable {
         case position(CGPoint)
         case size(CGSize)
@@ -11,6 +15,7 @@ enum StageFit {
 
     static func place(target: CGRect, display: CGRect,
                       read: () throws -> CGRect, write: (Write) throws -> Void,
+                      canResize: Bool = true, sizeRefused: () -> Void = {},
                       axSize: () -> CGSize? = { nil },
                       report: (CGSize?, CGSize, Bool) -> Void = { _, _, _ in },
                       now: () -> ContinuousClock.Instant = { .now },
@@ -40,7 +45,8 @@ enum StageFit {
         // Moving and resizing in one AX burst can leave Finder against the
         // physical display edge. Never resize there. Retry on this same display.
         for _ in 0..<2 where !inside(frame) {
-            try write(.position(target.origin))
+            do { try write(.position(target.origin)) }
+            catch is Refused { /* Verify the actual position below. */ }
             frame = try await settle(frame, until: inside)
         }
         guard inside(frame) else { return frame }
@@ -48,9 +54,16 @@ enum StageFit {
         // A height change can shift the top edge while preserving the bottom.
         // Wait for the requested size before correcting the origin. Keep a
         // constrained result until the user requests Fit or changes the panel.
-        if frame.size != target.size {
+        if canResize && frame.size != target.size {
             let before = frame.size
-            try write(.size(target.size))
+            do { try write(.size(target.size)) }
+            catch is Refused {
+                // Never retry a rejected size on rotation. The caller checks
+                // containment again before taking a crop.
+                frame = try read()
+                if inside(frame) { sizeRefused() }
+                return frame
+            }
             // As in upstream VirtualStage, AX can acknowledge a new size long
             // before Window Server commits it. Position is a separate phase.
             let ax = axSize()
@@ -78,9 +91,25 @@ enum StageFit {
             report(ax, frame.size, !settled)
         }
         if frame.origin != target.origin {
-            try write(.position(target.origin))
+            do { try write(.position(target.origin)) }
+            catch is Refused { /* Verify the actual position below. */ }
             frame = try await settle(frame) { $0.origin == target.origin }
         }
         return frame
+    }
+}
+
+/// One selection only. A new pick (even of the same window) is a fresh attempt.
+struct StageFailureHold {
+    private var window: UInt32?
+    private var process: Int32?
+
+    mutating func record(_ id: UInt32, pid: Int32?) {
+        window = id
+        process = pid
+    }
+
+    func blocks(_ id: UInt32, pid: Int32?) -> Bool {
+        window == id && process == pid
     }
 }
